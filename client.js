@@ -87,6 +87,8 @@ window.__ModuleLoader__.load({
       const [showHistDetail, setShowHistDetail] = React.useState(false);
       const [historyDetail, setHistoryDetail] = React.useState(null);
       const [histDetailId, setHistDetailId] = React.useState(null);
+      const [confirmDeleteId, setConfirmDeleteId] = React.useState(null); // 二次确认：当前待删除的 batch_id
+      const [confirmDeleteAll, setConfirmDeleteAll] = React.useState(false); // 全部删除的二次确认
       const runningRef = React.useRef(false);
 
       React.useEffect(() => {
@@ -140,6 +142,82 @@ window.__ModuleLoader__.load({
           }
         } catch (e) {
           setMessage('加载历史失败：' + e.message);
+        } finally {
+          runningRef.current = false;
+          setBusy(false);
+        }
+      }
+
+      async function deleteHistory(h) {
+        if (runningRef.current) return;
+        const bid = h.batch_id;
+        // 二次点击确认（不用 window.confirm，嵌入式 webview 可能屏蔽原生对话框）
+        if (confirmDeleteId !== bid) {
+          setConfirmDeleteId(bid);
+          setMessage('再点一次「确认删除」以删除「' + (h.keyword || bid) + '」（只删记录，导出文件保留）');
+          return;
+        }
+        setConfirmDeleteId(null);
+        runningRef.current = true;
+        setBusy(true);
+        setMessage('删除中……');
+        try {
+          const d = await api('delete-history', { batch_id: bid }, { timeoutMs: 30000 });
+          if (d.ok) {
+            setMessage('已删除历史记录 ' + bid + '（已导出的文件保留）');
+            await refreshHistory();
+            // 若当前正在回放这个批次，退出历史视图，避免展示已删数据
+            if (showHistDetail && histDetailId === bid) {
+              setShowHistDetail(false);
+              setHistoryDetail(null);
+              setRecords([]);
+              setReport(null);
+              setReportTargets([]);
+              setBatchId(null);
+              setHistDetailId(null);
+            }
+          } else {
+            setMessage('删除失败：' + (d.error || '未知错误'));
+          }
+        } catch (e) {
+          setMessage('删除请求失败：' + e.message);
+        } finally {
+          runningRef.current = false;
+          setBusy(false);
+        }
+      }
+
+      async function deleteAllHistory() {
+        if (runningRef.current) return;
+        // 二次点击确认
+        if (!confirmDeleteAll) {
+          setConfirmDeleteAll(true);
+          setMessage('再点一次「确认全部删除」以清空全部历史（只删记录，导出文件保留）');
+          return;
+        }
+        setConfirmDeleteAll(false);
+        runningRef.current = true;
+        setBusy(true);
+        setMessage('删除中……');
+        try {
+          const d = await api('delete-all-history', {}, { timeoutMs: 60000 });
+          if (d.ok) {
+            setMessage(d.note || ('已删除 ' + d.deleted + ' 条历史记录'));
+            await refreshHistory();
+            // 清空后退出历史视图
+            setShowHistDetail(false);
+            setHistoryDetail(null);
+            setRecords([]);
+            setReport(null);
+            setReportTargets([]);
+            setBatchId(null);
+            setHistDetailId(null);
+            setConfirmDeleteId(null);
+          } else {
+            setMessage('全部删除失败：' + (d.error || '未知错误'));
+          }
+        } catch (e) {
+          setMessage('全部删除请求失败：' + e.message);
         } finally {
           runningRef.current = false;
           setBusy(false);
@@ -364,10 +442,26 @@ window.__ModuleLoader__.load({
         history.length > 0
           ? h('div', { style: S.histBox },
               h('span', { style: { fontSize: 12, color: '#888', marginRight: 2 } }, '历史搜索：'),
-              history.map((hst) => h('button', {
-                key: hst.batch_id, style: S.linkBtn, disabled: busy,
-                onClick: () => viewHistory(hst),
-              }, hst.keyword + ' ' + hst.time + '（' + hst.total + ' 条）')),
+              h('button', {
+                style: Object.assign({}, S.linkBtn, { color: '#b33434', fontWeight: confirmDeleteAll ? 700 : 400 }),
+                disabled: busy,
+                title: '删除全部历史（已导出的文件保留）',
+                onClick: deleteAllHistory,
+              }, confirmDeleteAll ? '确认全部删除' : '全部删除'),
+              history.map((hst) => h('span', {
+                key: hst.batch_id,
+                style: { display: 'inline-flex', alignItems: 'center', gap: 2, border: '1px solid #e3e3e3', borderRadius: 4, padding: '2px 6px' },
+              },
+                h('button', {
+                  style: S.linkBtn, disabled: busy,
+                  onClick: () => viewHistory(hst),
+                }, hst.keyword + ' ' + hst.time + '（' + hst.total + ' 条）'),
+                h('button', {
+                  style: Object.assign({}, S.linkBtn, { color: '#b33434', fontWeight: confirmDeleteId === hst.batch_id ? 700 : 400 }), disabled: busy,
+                  title: '删除这条历史（已导出的文件保留）',
+                  onClick: () => deleteHistory(hst),
+                }, confirmDeleteId === hst.batch_id ? '确认删除' : '✕'),
+              )),
             )
           : null,
 
