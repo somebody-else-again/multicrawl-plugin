@@ -1,0 +1,10 @@
+# config 可选：
+#   python        Python 可执行路径（留空则自动探测：MULTICRAWL_PYTHON → dsh 自带 Python → PATH）
+#   libDir        multicrawl 库目录（留空则依赖 pip install 的 site-packages；开发模式指向本地 git 仓库）
+#   depsDir       额外 pip 依赖目录（site-packages 不可写时，依赖装到此目录并用 PYTHONPATH 引入）
+#   tmpDir        浏览器临时目录（系统 %TEMP% 不可写时 playwright 需要 mkdtemp）
+#   spiderXhsDir  Spider_XHS 目录（可选）
+#   graceMs       子进程超时 ms（默认 300000）
+- insert:
+    - id: multicrawl
+      name: '@local/multicrawl'
