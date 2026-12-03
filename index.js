@@ -236,8 +236,11 @@ export function apply(ctx, config = {}) {
       },
     },
     execute: async (args) => {
-      // 与 UI 一致：依赖未装完时不要贸然 spawn（PYTHONPATH 不完整必然失败）。
-      if (bootstrapStatus.running || bootstrapStatus.phase !== 'ready') {
+      // 与 UI 的 installOngoing 保持一致：仅在后台安装"进行中"时拦截。
+      // 安装失败（phase==='error'）时仍允许尝试——部分平台（如 b站/知乎/微博
+      // 走公开 API）只依赖标准库，即使某个 git 仓库或 pip 包失败也仍可用；
+      // 真正缺库时 runCli 会返回清晰的多模块错误，比一刀切拒绝更有用。
+      if (bootstrapStatus.running) {
         return {
           ok: false,
           error: '依赖仍在后台安装中（' + (bootstrapStatus.step || bootstrapStatus.phase || '启动中') + '），请稍后重试。可在插件面板查看安装进度。',
