@@ -5,6 +5,7 @@
 import path from 'node:path';
 import fs from 'node:fs';
 import os from 'node:os';
+import { resolvePaths, ensureRuntime, reinstallRuntime } from './bootstrap.js';
 
 const MAX_BODY = 1024 * 1024; // 1 MB
 
@@ -35,15 +36,19 @@ export function apply(ctx, config = {}) {
   const python = findPython(config);
   const graceMs = config.graceMs || 300000;
 
+  // Resolve runtime paths. Default (A): <pluginDir>/.runtime. Optional (C):
+  // config.rootDir / MULTICRAWL_ROOT_DIR. Bootstrap installs the Python library,
+  // pip dependencies and the two git-based collectors into that single root.
+  const paths = resolvePaths(config);
+
   function buildEnv() {
     const env = { ...process.env };
-    // 依赖已安装的 multicrawl 库（pip install）；libDir 可指向本地库目录（开发模式）
-    const libDir = config.libDir || process.env.MULTICRAWL_LIB_DIR || '';
-    // 额外 pip 依赖目录（site-packages 不可写时，依赖装到这里，用 PYTHONPATH 引入）
-    const depsDir = config.depsDir || process.env.MULTICRAWL_DEPS_DIR || '';
+    // 优先显式配置（开发模式）→ 否则用 bootstrap 推导出的自包含路径
+    const libDir = config.libDir || process.env.MULTICRAWL_LIB_DIR || paths.libDir;
+    const depsDir = config.depsDir || process.env.MULTICRAWL_DEPS_DIR || paths.depsDir;
     const parts = [];
-    if (libDir) parts.push(libDir);
-    if (depsDir) parts.push(depsDir);
+    if (libDir && fs.existsSync(libDir)) parts.push(libDir);
+    if (depsDir && fs.existsSync(depsDir)) parts.push(depsDir);
     if (parts.length) {
       env.PYTHONPATH = parts.join(path.delimiter)
         + (env.PYTHONPATH ? path.delimiter + env.PYTHONPATH : '');
@@ -51,15 +56,23 @@ export function apply(ctx, config = {}) {
     // 让库知道依赖目录，以便把其中的 node 判定为「工作区内、沙箱下不可用」
     if (depsDir) env.MULTICRAWL_DEPS_DIR = depsDir;
     // 浏览器临时目录：系统 %TEMP% 不可写时 playwright 会报 EPERM mkdtemp
-    const tmpDir = config.tmpDir || process.env.MULTICRAWL_TMP_DIR || '';
+    const tmpDir = config.tmpDir || process.env.MULTICRAWL_TMP_DIR || paths.tmpDir;
     if (tmpDir) {
+      try { fs.mkdirSync(tmpDir, { recursive: true }); } catch (e) { /* ignore */ }
       env.TEMP = tmpDir;
       env.TMP = tmpDir;
     }
-    if (config.spiderXhsDir) env.SPIDER_XHS_DIR = config.spiderXhsDir;
+    const spiderXhsDir = config.spiderXhsDir || process.env.SPIDER_XHS_DIR || paths.spiderXhsDir;
+    if (spiderXhsDir) env.SPIDER_XHS_DIR = spiderXhsDir;
+    const mediaCrawlerDir = config.mediaCrawlerDir || process.env.MEDIACRAWLER_DIR || paths.mediaCrawlerDir;
+    if (mediaCrawlerDir) env.MEDIACRAWLER_DIR = mediaCrawlerDir;
     env.PYTHONIOENCODING = 'utf-8';
     return env;
   }
+
+  // Kick off the runtime bootstrap in the background. It never blocks registration;
+  // callers can poll GET /multicrawl-api?action=bootstrap (handled below).
+  const bootstrapStatus = ensureRuntime(ctx, config, python);
 
   function runCli(request) {
     return new Promise((resolve) => {
@@ -126,10 +139,35 @@ export function apply(ctx, config = {}) {
     kind: 'exact',
     path: '/multicrawl-api',
     handler: (req, res) => {
-      if (req.method !== 'POST') {
-        res.statusCode = 405;
+      const json = (code, obj) => {
+        res.statusCode = code;
         res.setHeader('Content-Type', 'application/json; charset=utf-8');
-        res.end(JSON.stringify({ ok: false, error: 'method not allowed' }));
+        res.end(JSON.stringify(obj));
+      };
+      // GET /multicrawl-api?action=bootstrap → live install status / manual reinstall
+      if (req.method === 'GET') {
+        try {
+          const u = new URL(req.url || '/', 'http://localhost');
+          const action = u.searchParams.get('action');
+          if (action === 'bootstrap') {
+            json(200, { ok: true, status: bootstrapStatus, paths });
+            return;
+          }
+          if (action === 'bootstrap-reinstall') {
+            if (bootstrapStatus.running) {
+              json(200, { ok: true, note: 'install already running', status: bootstrapStatus, paths });
+              return;
+            }
+            reinstallRuntime(ctx, config, python, bootstrapStatus);
+            json(200, { ok: true, status: bootstrapStatus, paths });
+            return;
+          }
+        } catch (e) { /* fall through to 405 */ }
+        json(405, { ok: false, error: 'method not allowed' });
+        return;
+      }
+      if (req.method !== 'POST') {
+        json(405, { ok: false, error: 'method not allowed' });
         return;
       }
       let body = '';
@@ -140,9 +178,7 @@ export function apply(ctx, config = {}) {
         body += chunk;
         if (body.length > MAX_BODY) {
           tooLarge = true;
-          res.statusCode = 413;
-          res.setHeader('Content-Type', 'application/json; charset=utf-8');
-          res.end(JSON.stringify({ ok: false, error: 'payload too large' }));
+          json(413, { ok: false, error: 'payload too large' });
           req.destroy();
         }
       });
@@ -151,20 +187,24 @@ export function apply(ctx, config = {}) {
         let reqObj;
         try { reqObj = JSON.parse(body || '{}'); }
         catch (e) {
-          res.statusCode = 400;
-          res.setHeader('Content-Type', 'application/json; charset=utf-8');
-          res.end(JSON.stringify({ ok: false, error: 'invalid json' }));
+          json(400, { ok: false, error: 'invalid json' });
+          return;
+        }
+        // Optional: allow triggering reinstall via POST too.
+        if (reqObj.command === 'bootstrap-reinstall') {
+          if (bootstrapStatus.running) {
+            json(200, { ok: true, note: 'install already running', status: bootstrapStatus, paths });
+            return;
+          }
+          reinstallRuntime(ctx, config, python, bootstrapStatus);
+          json(200, { ok: true, status: bootstrapStatus, paths });
           return;
         }
         try {
           const result = await runCli(reqObj);
-          res.statusCode = 200;
-          res.setHeader('Content-Type', 'application/json; charset=utf-8');
-          res.end(JSON.stringify(result));
+          json(200, result);
         } catch (e) {
-          res.statusCode = 500;
-          res.setHeader('Content-Type', 'application/json; charset=utf-8');
-          res.end(JSON.stringify({ ok: false, error: String(e) }));
+          json(500, { ok: false, error: String(e) });
         }
       });
     },
@@ -196,6 +236,13 @@ export function apply(ctx, config = {}) {
       },
     },
     execute: async (args) => {
+      // 与 UI 一致：依赖未装完时不要贸然 spawn（PYTHONPATH 不完整必然失败）。
+      if (bootstrapStatus.running || bootstrapStatus.phase !== 'ready') {
+        return {
+          ok: false,
+          error: '依赖仍在后台安装中（' + (bootstrapStatus.step || bootstrapStatus.phase || '启动中') + '），请稍后重试。可在插件面板查看安装进度。',
+        };
+      }
       return runCli({
         command: 'search',
         platform: args.platform,

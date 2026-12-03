@@ -1,8 +1,13 @@
 {
   "name": "@local/multicrawl",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
+  "description": "统一采集 B站/知乎/微博/抖音/小红书/快手 的结构化内容（18 列），首次加载自动安装 Python 库与依赖。",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/somebody-else-again/multicrawl-plugin.git"
+  },
   "exports": {
     ".": "./index.js",
     "./client": "./client.js",
@@ -10,8 +15,8 @@
     "./icon": "./icon.svg"
   },
   "files": [
-    "index.js", "client.js", "cordis.patch.yml",
-    "locale/*.json", "icon.svg"
+    "index.js", "client.js", "bootstrap.js", "cordis.patch.yml",
+    "locale/*.json", "icon.svg", "README.md"
   ],
   "dsh": {
     "bundle": { "patch": "./cordis.patch.yml" },

@@ -35,6 +35,16 @@ window.__ModuleLoader__.load({
       }).finally(() => clearTimeout(t));
     }
 
+    // GET 版本：查询后台依赖安装状态 / 触发重装（后端 /multicrawl-api?action=...）
+    function bootstrapApi(action) {
+      const url = '/multicrawl-api?action=' + encodeURIComponent(action || 'bootstrap');
+      return fetch(url, { method: 'GET' }).then(async (r) => {
+        const text = await r.text();
+        try { return JSON.parse(text); }
+        catch (e) { return { ok: false, error: 'HTTP ' + r.status + ' 非 JSON 响应' }; }
+      });
+    }
+
     const S = {
       wrap: { padding: '20px 24px', maxWidth: 1080, margin: '0 auto', fontFamily: 'system-ui, sans-serif' },
       title: { fontSize: 18, fontWeight: 600, margin: '0 0 16px' },
@@ -89,6 +99,8 @@ window.__ModuleLoader__.load({
       const [histDetailId, setHistDetailId] = React.useState(null);
       const [confirmDeleteId, setConfirmDeleteId] = React.useState(null); // 二次确认：当前待删除的 batch_id
       const [confirmDeleteAll, setConfirmDeleteAll] = React.useState(false); // 全部删除的二次确认
+      const [bootstrap, setBootstrap] = React.useState(null); // 依赖自安装状态
+      const [confirmReinstall, setConfirmReinstall] = React.useState(false);
       const runningRef = React.useRef(false);
 
       React.useEffect(() => {
@@ -104,7 +116,22 @@ window.__ModuleLoader__.load({
         }).catch(() => {});
         api('status').then((d) => { if (d.ok) setStatus(d.status); }).catch(() => {});
         refreshHistory();
+        refreshBootstrap();
       }, []);
+
+      // 依赖自安装进度轮询：安装中每 1.5s 刷新，完成后停止
+      async function refreshBootstrap() {
+        try {
+          const d = await bootstrapApi('bootstrap');
+          if (d.ok) setBootstrap(d.status);
+        } catch (e) { /* ignore */ }
+      }
+
+      React.useEffect(() => {
+        if (!bootstrap || !bootstrap.running) return;
+        const timer = setInterval(refreshBootstrap, 1500);
+        return () => clearInterval(timer);
+      }, [bootstrap && bootstrap.running]);
 
       async function refreshStatus() {
         try {
@@ -246,6 +273,31 @@ window.__ModuleLoader__.load({
         }
       }
 
+      async function reinstallRuntime() {
+        if (runningRef.current) return;
+        if (!confirmReinstall) {
+          setConfirmReinstall(true);
+          setMessage('再点一次「确认重装」以重新下载所有依赖与仓库（约数百 MB）');
+          return;
+        }
+        setConfirmReinstall(false);
+        runningRef.current = true;
+        setMessage('重装依赖中……');
+        try {
+          const d = await bootstrapApi('bootstrap-reinstall');
+          if (d.ok) {
+            setBootstrap(d.status);
+            setMessage('已开始重装依赖，请稍候');
+          } else {
+            setMessage('重装请求失败：' + (d.error || '未知错误'));
+          }
+        } catch (e) {
+          setMessage('重装请求失败：' + e.message);
+        } finally {
+          runningRef.current = false;
+        }
+      }
+
       async function runHealth() {
         if (runningRef.current) return;
         runningRef.current = true;
@@ -271,6 +323,7 @@ window.__ModuleLoader__.load({
 
       async function run() {
         if (runningRef.current) return;
+        if (installOngoing) { setMessage('依赖仍在后台安装中，请等待安装完成后再采集'); return; }
         if (!keyword.trim()) { setMessage('请先输入搜索关键词'); return; }
         runningRef.current = true;
         setBusy(true);
@@ -306,6 +359,7 @@ window.__ModuleLoader__.load({
 
       async function login(p) {
         if (runningRef.current) return;
+        if (installOngoing) { setMessage('依赖仍在后台安装中，请等待安装完成后再登录'); return; }
         runningRef.current = true;
         setBusy(true);
         setMessage('正在打开浏览器，请稍候……');
@@ -348,6 +402,8 @@ window.__ModuleLoader__.load({
 
       const statusOf = (p) => (status && status[p]) || { need_login: false, ready: false };
       const currentMethods = (methods && methods[platform]) || [];
+      // 依赖后台安装期间，PYTHONPATH 尚未就绪，此时搜索/登录必然失败。
+      const installOngoing = !!(bootstrap && bootstrap.running);
 
       function toggleFormat(ext) {
         setSaveFormats((prev) => (prev.includes(ext) ? prev.filter((x) => x !== ext) : [...prev, ext]));
@@ -355,6 +411,38 @@ window.__ModuleLoader__.load({
 
       return h('div', { style: S.wrap },
         h('h2', { style: S.title }, '多平台内容采集'),
+        bootstrap
+          ? h('div', { style: Object.assign({}, S.healthBox, {
+              border: '1px solid ' + (bootstrap.error ? '#f0c0c0' : (bootstrap.running ? '#c8dc60' : '#d8e8d8')),
+            }) },
+              h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center' } },
+                h('span', { style: { fontWeight: 600 } },
+                  bootstrap.running
+                    ? '依赖安装中：' + (bootstrap.step || bootstrap.phase || '启动中')
+                    : (bootstrap.error ? '依赖安装失败' : '环境依赖已就绪')),
+                h('button', {
+                  style: S.linkBtn, disabled: busy || bootstrap.running,
+                  onClick: reinstallRuntime,
+                }, confirmReinstall ? '确认重装' : '重装依赖'),
+              ),
+              bootstrap.steps && bootstrap.steps.length
+                ? h('div', { style: { marginTop: 6, lineHeight: 1.7 } },
+                    bootstrap.steps.map((s) => h('div', { key: s.id },
+                      (s.done ? '✓ ' : (s.error ? '✗ ' : '· ')) +
+                      ({ 'clone:multicrawl': 'Python 库 multicrawl',
+                         'clone:spiderXhs': '小红书 Spider_XHS',
+                         'clone:mediaCrawler': 'MediaCrawler',
+                         pip: 'Python 依赖包' }[s.id] || s.id) +
+                      (s.error ? '：' + String(s.error).slice(0, 80) : ''),
+                    )),
+                  )
+                : null,
+              bootstrap.root
+                ? h('div', { style: { marginTop: 4, color: '#999', fontSize: 11 } },
+                    '依赖目录：' + bootstrap.root + (bootstrap.rootDirSource === 'configured' ? '（自定义）' : '（插件私有）'))
+                : null,
+            )
+          : null,
         h('div', { style: S.row },
           h('label', { style: S.field },
             h('span', { style: S.label }, '搜索关键词（自己输入）'),
@@ -392,7 +480,8 @@ window.__ModuleLoader__.load({
               ),
             ),
           ),
-          h('button', { style: busy ? S.btnDisabled : S.btn, disabled: busy, onClick: run }, busy ? '采集中…' : '开始采集'),
+          h('button', { style: (busy || installOngoing) ? S.btnDisabled : S.btn, disabled: busy || installOngoing, onClick: run },
+            installOngoing ? '依赖安装中…' : (busy ? '采集中…' : '开始采集')),
         ),
 
         h('div', { style: S.loginRow },
@@ -404,13 +493,13 @@ window.__ModuleLoader__.load({
             return h('span', { key: id, style: S.chip, title: expired ? (st.detail || '登录态已过期') : undefined },
               h('span', { style: Object.assign({}, S.dot, { background: ready ? '#3aa05a' : (expired ? '#d9822b' : '#c9c9c9') }) }),
               labelOf(id) + (ready ? '·已登录' : (expired ? '·登录过期' : '·未登录')),
-              st.need_login ? h('button', { style: S.linkBtn, disabled: busy, onClick: () => login(id) }, expired ? '重新登录' : '扫码登录') : null,
-              ready ? h('button', { style: S.linkBtn, disabled: busy, onClick: () => doLogout(id) }, '退出') : null,
+              st.need_login ? h('button', { style: S.linkBtn, disabled: busy || installOngoing, onClick: () => login(id) }, expired ? '重新登录' : '扫码登录') : null,
+              ready ? h('button', { style: S.linkBtn, disabled: busy || installOngoing, onClick: () => doLogout(id) }, '退出') : null,
             );
           }),
-          h('button', { style: S.linkBtn, disabled: busy, onClick: () => doLogout('all') }, '退出全部'),
+          h('button', { style: S.linkBtn, disabled: busy || installOngoing, onClick: () => doLogout('all') }, '退出全部'),
           h('button', { style: S.linkBtn, disabled: busy, onClick: refreshStatus }, '刷新'),
-          h('button', { style: S.linkBtn, disabled: busy, onClick: runHealth }, '环境自检'),
+          h('button', { style: S.linkBtn, disabled: busy || installOngoing, onClick: runHealth }, '环境自检'),
         ),
 
         health

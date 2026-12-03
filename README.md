@@ -23,32 +23,28 @@
 6. 点「导出 csv + xlsx」保存结果；「历史搜索」可回看之前批次并补导出，点条目右侧 `✕` 删除该条、或点「全部删除」清空（都只删记录，已导出的文件保留）
 7. 若采集报错或想确认依赖就绪，点面板上的「环境自检」查看 Python / playwright / curl_cffi / httpx / openpyxl 状态
 
-## 环境要求
+## 一键安装（首次加载自动完成）
 
-插件通过子进程调用本机 Python 执行采集，需要：
+插件**首次加载时自动安装全部依赖**，无需手动 pip install 或 git clone。安装进度实时显示在面板顶部：
 
-- **Python 3.9+**：插件自动探测 Python（`config.python` → 环境变量 `MULTICRAWL_PYTHON` → dsh 自带 Python → PATH 里的 `python`）。若自动探测不对，可用 `MULTICRAWL_PYTHON` 显式指定
-- **multicrawl 库**：插件依赖独立的 multicrawl Python 库（不在插件内内置）。两种方式二选一：
-  - `pip install multicrawl`（推荐，装进 Python 的 site-packages）
-  - 或用 `config.libDir` / 环境变量 `MULTICRAWL_LIB_DIR` 指定本地库目录（如 git clone 仓库的 `src/` 目录）
-- 各平台依赖：
-  - B站 / 知乎 / 微博：无需额外依赖（Python 标准库）
-  - 抖音：`pip install curl_cffi httpx`
-  - 快手：`pip install playwright httpx`（浏览器用本机 Edge）
-  - 小红书：Spider_XHS 库 + node（见下）
-- Playwright 浏览器：快手采集 / 扫码登录需要本机 Edge（`channel="msedge"`）；抖音走直连接口，无需 Edge
+- ✅ **Python 库**：从 GitHub 克隆 `multicrawl` 仓库
+- ✅ **Python 依赖**：`pip install --target` 装到插件私有目录（curl_cffi、httpx、playwright、openpyxl、opencv-python 等 13 项）
+- ✅ **Git 依赖**：克隆 `Spider_XHS`（小红书签名）与 `MediaCrawler`（备用采集通道）
 
-小红书 Spider_XHS：从 GitHub 克隆（不写死本地路径）：
+所有文件集中在**一个目录**，不散落：
 
-```bash
-git clone https://github.com/cv-cat/Spider_XHS.git
-```
+| 模式 | 依赖根目录 | 适用 |
+|---|---|---|
+| **默认（A）** | `<插件目录>/.runtime/` | 开箱即用，无需配置 |
+| **自定义（C）** | `config.rootDir` 或环境变量 `MULTICRAWL_ROOT_DIR` 指定 | 想统一放到工作区 |
 
-插件会在「项目同级目录」或环境变量 `SPIDER_XHS_DIR` 指定的位置查找；签名 JS 用 node 跑。
+装完前的安装中状态会显示每一步 ✓/✗；失败可点面板上的「重新安装依赖」重试。安装期间采集按钮会暂时禁用。
 
-## 配置
+> **环境要求**：本机需有 Python 3.9+（`config.python` → `MULTICRAWL_PYTHON` → dsh 自带 Python → PATH `python`）与 Git；快手采集 / 扫码登录另需本机 Edge 浏览器（抖音走直连接口无需 Edge）。签名 JS 用 node 执行（dsh 自带）。
 
-在 `cordis.patch.yml` 里给插件行传参（无 schema 校验，直接读取）：
+## 配置（一般无需修改）
+
+默认零配置即可用。`cordis.patch.yml` 支持的可选覆盖：
 
 ```yaml
 - insert:
@@ -56,15 +52,16 @@ git clone https://github.com/cv-cat/Spider_XHS.git
       name: '@local/multicrawl'
       config:
         python: python                    # Python 可执行文件（PATH 名或绝对路径）
-        libDir: ''                        # multicrawl 库目录（可选；留空依赖 pip install，开发模式指向本地仓库 src/）
-        depsDir: ''                       # 额外 pip 依赖目录（site-packages 不可写时使用）
-        tmpDir: ''                        # 浏览器临时目录（系统 %TEMP% 不可写时设置）
-        spiderXhsDir: ''                  # Spider_XHS 目录（可选；默认用项目同级 + 环境变量）
+        rootDir: ''                       # 依赖根目录（留空 = 插件私有 .runtime/）
+        libDir: ''                        # 手动覆盖 multicrawl 库 src/ 目录（开发模式）
+        depsDir: ''                       # 手动覆盖 pip 依赖目录
+        tmpDir: ''                        # 手动覆盖浏览器临时目录
+        spiderXhsDir: ''                  # 手动覆盖 Spider_XHS 目录
+        mediaCrawlerDir: ''               # 手动覆盖 MediaCrawler 目录
         graceMs: 300000                   # 子进程超时（扫码等待，默认 5 分钟）
 ```
 
-> **发布前注意**：当前 `cordis.patch.yml` 里的 `libDir` / `depsDir` / `tmpDir` 是开发机
-> 的绝对路径，发布到插件市场前应删除或留空（目标用户通过 `pip install multicrawl` 安装库）。
+高级：想换依赖源可设 `MULTICRAWL_GIT`（git 可执行文件）、`MULTICRAWL_PYTHON`、`MULTICRAWL_ROOT_DIR` 环境变量。
 
 ## 登录态存储
 
